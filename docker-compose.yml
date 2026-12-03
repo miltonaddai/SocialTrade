@@ -1,0 +1,21 @@
+# Optional: local PostgreSQL for development. Data stays in a local volume.
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: socialtrade
+    ports:
+      - "5432:5432"
+    volumes:
+      - socialtrade-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d socialtrade"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  socialtrade-pg:

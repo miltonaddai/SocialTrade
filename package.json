@@ -1,0 +1,39 @@
+{
+  "name": "socialtrade",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Mobile-first social trading demo with paper portfolios and a local market simulator.",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=20.12"
+  },
+  "scripts": {
+    "dev": "npm run dev -w @socialtrade/web",
+    "build": "npm run build -w @socialtrade/web",
+    "start": "npm run start -w @socialtrade/web",
+    "db:generate": "npm run generate -w @socialtrade/db",
+    "db:migrate": "npm run migrate -w @socialtrade/db",
+    "db:seed": "npm run seed -w @socialtrade/db",
+    "db:reset": "npm run reset -w @socialtrade/db",
+    "db:setup": "npm run db:migrate && npm run db:seed",
+    "sim": "npm run sim -w @socialtrade/db",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "eslint .",
+    "test": "npm run test --workspaces --if-present",
+    "check": "npm run typecheck && npm run lint && npm run test"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.0",
+    "@types/node": "^22.10.0",
+    "eslint": "^9.39.0",
+    "eslint-config-next": "16.5.0",
+    "globals": "^16.4.0",
+    "tsx": "^4.20.0",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.56.0",
+    "vitest": "^3.2.0"
+  }
+}
