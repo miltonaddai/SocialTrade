@@ -5,3 +5,4 @@ export * from "./queries";
 export * from "./mutations";
 export * from "./trading";
 export * from "./datasource";
+export { seedDatabase } from "./seed";

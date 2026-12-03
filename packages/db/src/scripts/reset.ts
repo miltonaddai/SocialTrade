@@ -1,18 +1,9 @@
-import { sql } from "drizzle-orm";
-import { closeDb, getDb } from "../client";
+import { rmSync } from "node:fs";
+import { closeDb } from "../client";
+import { databasePath } from "../env";
 
-/** Drops every SocialTrade table, enum and the migration journal. Local development only. */
-async function main() {
-  const db = getDb();
-  await db.execute(sql`drop schema if exists public cascade`);
-  await db.execute(sql`create schema public`);
-  await db.execute(sql`drop schema if exists drizzle cascade`);
-  console.log("Database reset.");
-}
-
-main()
-  .catch((err) => {
-    console.error(err);
-    process.exitCode = 1;
-  })
-  .finally(() => closeDb());
+/** Deletes the local SQLite database file (and its WAL/SHM side files). Local development only. */
+await closeDb();
+const file = databasePath();
+for (const suffix of ["", "-wal", "-shm"]) rmSync(file + suffix, { force: true });
+console.log(`Database reset: removed ${file}`);

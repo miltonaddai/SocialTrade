@@ -1,6 +1,6 @@
 /**
  * Pluggable data-source contracts. The bundled implementations are a local
- * simulator (packages/mock-data) and PostgreSQL (packages/db). A real market
+ * simulator (packages/mock-data) and embedded SQLite (packages/db). A real market
  * feed or activity indexer can be added later by implementing these.
  */
 import type {

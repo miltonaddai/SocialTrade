@@ -9,7 +9,7 @@ const scopeTo = (configs, files) => configs.map((c) => ({ ...c, files }));
 
 export default [
   {
-    ignores: ["**/node_modules/**", "**/.next/**", "**/next-env.d.ts", "**/drizzle/meta/**", "**/coverage/**"],
+    ignores: ["**/node_modules/**", "**/.next/**", "**/next-env.d.ts", "**/coverage/**"],
   },
   {
     files: ["packages/**/*.ts", "*.mjs"],

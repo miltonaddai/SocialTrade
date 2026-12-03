@@ -1,84 +1,54 @@
 import type { Candle, CandleInterval, SocialTradeDataSource, Token, Trade, TraderProfile, TraderStyle } from "@socialtrade/core";
-import { and, desc, eq, gt, inArray, isNotNull, type SQL } from "drizzle-orm";
-import { getDb } from "./client";
-import { candles, tokens, trades, traders } from "./schema";
+import { all } from "./client";
 
-/** SocialTradeDataSource backed by the local PostgreSQL database. */
-export class PostgresDataSource implements SocialTradeDataSource {
-  readonly name = "postgres";
+/** SocialTradeDataSource backed by the local embedded SQLite database. */
+export class SqliteDataSource implements SocialTradeDataSource {
+  readonly name = "sqlite";
 
   async listTokens(): Promise<Token[]> {
-    const rows = await getDb().select().from(tokens).orderBy(tokens.id);
-    return rows.map((t) => ({
-      id: t.id,
-      symbol: t.symbol,
-      name: t.name,
-      description: t.description,
-      contractAddress: t.contractAddress,
-      color: t.color,
-      lastPrice: t.lastPrice,
-    }));
+    return all<Token>(
+      `select id, symbol, name, description, contract_address as contractAddress, color, last_price as lastPrice from tokens order by id`,
+    );
   }
 
   async getLatestPrices(): Promise<Map<number, number>> {
-    const rows = await getDb().select({ id: tokens.id, price: tokens.lastPrice }).from(tokens);
+    const rows = all<{ id: number; price: number }>(`select id, last_price as price from tokens`);
     return new Map(rows.map((r) => [r.id, r.price]));
   }
 
   async getCandles(symbol: string, interval: CandleInterval, limit: number): Promise<Candle[]> {
-    const rows = await getDb()
-      .select({
-        bucketStart: candles.bucketStart,
-        open: candles.open,
-        high: candles.high,
-        low: candles.low,
-        close: candles.close,
-        volume: candles.volume,
-      })
-      .from(candles)
-      .innerJoin(tokens, eq(tokens.id, candles.tokenId))
-      .where(and(eq(tokens.symbol, symbol), eq(candles.interval, interval)))
-      .orderBy(desc(candles.bucketStart))
-      .limit(limit);
-    return rows.reverse();
+    const rows = all<Omit<Candle, "bucketStart"> & { bucketStart: number }>(
+      `select c.bucket_start as bucketStart, c.open, c.high, c.low, c.close, c.volume
+       from candles c join tokens k on k.id = c.token_id
+       where k.symbol = ? and c.interval = ? order by c.bucket_start desc limit ?`,
+      symbol,
+      interval,
+      limit,
+    );
+    return rows.reverse().map((r) => ({ ...r, bucketStart: new Date(r.bucketStart) }));
   }
 
   async listTraders(): Promise<TraderProfile[]> {
-    const rows = await getDb().select().from(traders).orderBy(traders.id);
-    return rows.map((t) => ({
-      id: t.id,
-      handle: t.handle,
-      displayName: t.displayName,
-      bio: t.bio,
-      avatarSeed: t.avatarSeed,
-      wallet: t.wallet,
-      style: t.style as TraderStyle,
-    }));
+    const rows = all<Omit<TraderProfile, "style"> & { style: string }>(
+      `select id, handle, display_name as displayName, bio, avatar_seed as avatarSeed, wallet, style from traders order by id`,
+    );
+    return rows.map((r) => ({ ...r, style: r.style as TraderStyle }));
   }
 
   async getRecentTrades(options: { limit: number; afterId?: number; traderIds?: number[] }): Promise<Trade[]> {
-    const conds: SQL[] = [isNotNull(trades.traderId)];
-    if (options.afterId !== undefined) conds.push(gt(trades.id, options.afterId));
-    if (options.traderIds) conds.push(inArray(trades.traderId, options.traderIds));
-    const rows = await getDb()
-      .select()
-      .from(trades)
-      .where(and(...conds))
-      .orderBy(desc(trades.id))
-      .limit(options.limit);
-    return rows.map((r) => ({
-      id: r.id,
-      traderId: r.traderId,
-      userId: r.userId,
-      tokenId: r.tokenId,
-      side: r.side,
-      quantity: r.quantity,
-      price: r.price,
-      notional: r.notional,
-      realizedPnl: r.realizedPnl,
-      source: r.source,
-      copiedFromTradeId: r.copiedFromTradeId,
-      createdAt: r.createdAt,
-    }));
+    const rows = all<Omit<Trade, "createdAt"> & { createdAt: number }>(
+      `select id, trader_id as traderId, user_id as userId, token_id as tokenId, side, quantity, price, notional,
+         realized_pnl as realizedPnl, source, copied_from_trade_id as copiedFromTradeId, created_at as createdAt
+       from trades
+       where trader_id is not null and (? is null or id > ?)
+         and (? is null or trader_id in (select value from json_each(?)))
+       order by id desc limit ?`,
+      options.afterId,
+      options.afterId,
+      options.traderIds ? 1 : null,
+      JSON.stringify(options.traderIds ?? []),
+      options.limit,
+    );
+    return rows.map((r) => ({ ...r, createdAt: new Date(r.createdAt) }));
   }
 }

@@ -1,10 +1,28 @@
-import { existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-
-/** Local-only default; override with DATABASE_URL in the repo-root .env. */
-export const DEFAULT_DATABASE_URL = "postgresql://postgres:postgres@localhost:5432/socialtrade";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 
 let loaded = false;
+let root: string | undefined;
+
+/** Repo root: the nearest ancestor of the working directory whose package.json declares workspaces. */
+export function repoRoot(): string {
+  if (root) return root;
+  let dir = resolve(/*turbopackIgnore: true*/ process.cwd());
+  for (let i = 0; i < 8; i++) {
+    const pkg = join(/*turbopackIgnore: true*/ dir, "package.json");
+    if (existsSync(pkg)) {
+      try {
+        if (JSON.parse(readFileSync(pkg, "utf8")).workspaces) return (root = dir);
+      } catch {
+        // Unreadable package.json: keep walking up.
+      }
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return (root = resolve(/*turbopackIgnore: true*/ process.cwd()));
+}
 
 /** Load the nearest .env walking up from the working directory (first match wins, existing vars are kept). */
 export function loadEnv(): void {
@@ -27,9 +45,11 @@ export function loadEnv(): void {
   }
 }
 
-export function databaseUrl(): string {
+/** SQLite database file. Defaults to `<repo>/data/socialtrade.db`; relative paths resolve from the repo root. */
+export function databasePath(): string {
   loadEnv();
-  return process.env.DATABASE_URL || DEFAULT_DATABASE_URL;
+  const p = process.env.SOCIALTRADE_DB_PATH || join("data", "socialtrade.db");
+  return isAbsolute(p) ? p : join(/*turbopackIgnore: true*/ repoRoot(), p);
 }
 
 export function envNumber(name: string, fallback: number): number {

@@ -1,264 +1,219 @@
-import { sql } from "drizzle-orm";
-import {
-  boolean,
-  check,
-  doublePrecision,
-  index,
-  integer,
-  pgEnum,
-  pgTable,
-  primaryKey,
-  text,
-  timestamp,
-  uniqueIndex,
-  type AnyPgColumn,
-} from "drizzle-orm/pg-core";
+/**
+ * SQLite schema. Timestamps are INTEGER epoch milliseconds, booleans are
+ * INTEGER 0/1. Bump SCHEMA_VERSION when changing DDL; the client applies it
+ * on open (existing databases with an older version should be reset with
+ * `npm run db:reset`).
+ */
+export const SCHEMA_VERSION = 1;
 
-export const tradeSide = pgEnum("trade_side", ["buy", "sell"]);
-export const tradeSource = pgEnum("trade_source", ["sim", "manual", "copy"]);
-export const copyMode = pgEnum("copy_mode", ["fixed", "percent"]);
-export const candleInterval = pgEnum("candle_interval", ["5m", "1h"]);
-export const notificationType = pgEnum("notification_type", ["trader_trade", "copy_executed", "copy_skipped", "system"]);
-
-const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
-
-/** App users. The demo runs as a single demo user until real auth is added. */
-export const users = pgTable("users", {
-  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
-  handle: text("handle").notNull().unique(),
-  displayName: text("display_name").notNull(),
-  bio: text("bio").notNull().default(""),
-  avatarSeed: text("avatar_seed").notNull(),
-  cashBalance: doublePrecision("cash_balance").notNull(),
-  startingBalance: doublePrecision("starting_balance").notNull(),
-  isDemo: boolean("is_demo").notNull().default(true),
-  createdAt: createdAt(),
-});
-
-/** Simulated traders whose activity appears in the feed. */
-export const traders = pgTable("traders", {
-  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
-  handle: text("handle").notNull().unique(),
-  displayName: text("display_name").notNull(),
-  bio: text("bio").notNull().default(""),
-  avatarSeed: text("avatar_seed").notNull(),
-  wallet: text("wallet").notNull().unique(),
-  style: text("style").notNull(),
-  activity: doublePrecision("activity").notNull(),
-  skill: doublePrecision("skill").notNull(),
-  risk: doublePrecision("risk").notNull(),
-  baseFollowers: integer("base_followers").notNull().default(0),
-  cashBalance: doublePrecision("cash_balance").notNull(),
-  startingBalance: doublePrecision("starting_balance").notNull(),
-  createdAt: createdAt(),
-});
-
-export const tokens = pgTable("tokens", {
-  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
-  symbol: text("symbol").notNull().unique(),
-  name: text("name").notNull(),
-  description: text("description").notNull().default(""),
-  contractAddress: text("contract_address").notNull().unique(),
-  color: text("color").notNull(),
-  initialPrice: doublePrecision("initial_price").notNull(),
-  anchorPrice: doublePrecision("anchor_price").notNull(),
-  volatility: doublePrecision("volatility").notNull(),
-  lastPrice: doublePrecision("last_price").notNull(),
-  lastTickAt: timestamp("last_tick_at", { withTimezone: true }),
-  createdAt: createdAt(),
-});
-
-export const priceTicks = pgTable(
-  "price_ticks",
-  {
-    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
-    tokenId: integer("token_id")
-      .notNull()
-      .references(() => tokens.id, { onDelete: "cascade" }),
-    price: doublePrecision("price").notNull(),
-    volume: doublePrecision("volume").notNull().default(0),
-    ts: timestamp("ts", { withTimezone: true }).notNull(),
-  },
-  (t) => [index("price_ticks_token_ts_idx").on(t.tokenId, t.ts)],
+export const SCHEMA_SQL = /* sql */ `
+-- App users. The demo runs as a single demo user until real auth is added.
+create table if not exists users (
+  id integer primary key,
+  handle text not null unique,
+  display_name text not null,
+  bio text not null default '',
+  avatar_seed text not null,
+  cash_balance real not null,
+  starting_balance real not null,
+  is_demo integer not null default 1,
+  created_at integer not null
 );
 
-export const candles = pgTable(
-  "candles",
-  {
-    tokenId: integer("token_id")
-      .notNull()
-      .references(() => tokens.id, { onDelete: "cascade" }),
-    interval: candleInterval("interval").notNull(),
-    bucketStart: timestamp("bucket_start", { withTimezone: true }).notNull(),
-    open: doublePrecision("open").notNull(),
-    high: doublePrecision("high").notNull(),
-    low: doublePrecision("low").notNull(),
-    close: doublePrecision("close").notNull(),
-    volume: doublePrecision("volume").notNull().default(0),
-  },
-  (t) => [primaryKey({ columns: [t.tokenId, t.interval, t.bucketStart] })],
+-- Simulated traders whose activity appears in the feed.
+create table if not exists traders (
+  id integer primary key,
+  handle text not null unique,
+  display_name text not null,
+  bio text not null default '',
+  avatar_seed text not null,
+  wallet text not null unique,
+  style text not null,
+  activity real not null,
+  skill real not null,
+  risk real not null,
+  base_followers integer not null default 0,
+  cash_balance real not null,
+  starting_balance real not null,
+  created_at integer not null
 );
 
-/** Trades by simulated traders, manual paper trades, and copy trades. Exactly one actor per row. */
-export const trades = pgTable(
-  "trades",
-  {
-    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
-    traderId: integer("trader_id").references(() => traders.id, { onDelete: "cascade" }),
-    userId: integer("user_id").references(() => users.id, { onDelete: "cascade" }),
-    tokenId: integer("token_id")
-      .notNull()
-      .references(() => tokens.id, { onDelete: "cascade" }),
-    side: tradeSide("side").notNull(),
-    quantity: doublePrecision("quantity").notNull(),
-    price: doublePrecision("price").notNull(),
-    notional: doublePrecision("notional").notNull(),
-    realizedPnl: doublePrecision("realized_pnl"),
-    source: tradeSource("source").notNull(),
-    copiedFromTradeId: integer("copied_from_trade_id").references((): AnyPgColumn => trades.id, { onDelete: "set null" }),
-    copySettingsId: integer("copy_settings_id").references((): AnyPgColumn => copySettings.id, { onDelete: "set null" }),
-    createdAt: createdAt(),
-  },
-  (t) => [
-    check("trades_one_actor", sql`(${t.traderId} is null) <> (${t.userId} is null)`),
-    index("trades_created_idx").on(t.createdAt),
-    index("trades_trader_created_idx").on(t.traderId, t.createdAt),
-    index("trades_user_created_idx").on(t.userId, t.createdAt),
-    index("trades_token_created_idx").on(t.tokenId, t.createdAt),
-  ],
+create table if not exists tokens (
+  id integer primary key,
+  symbol text not null unique,
+  name text not null,
+  description text not null default '',
+  contract_address text not null unique,
+  color text not null,
+  initial_price real not null,
+  anchor_price real not null,
+  volatility real not null,
+  last_price real not null,
+  last_tick_at integer,
+  created_at integer not null
 );
 
-export const copySettings = pgTable(
-  "copy_settings",
-  {
-    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
-    userId: integer("user_id")
-      .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
-    traderId: integer("trader_id")
-      .notNull()
-      .references(() => traders.id, { onDelete: "cascade" }),
-    enabled: boolean("enabled").notNull().default(true),
-    mode: copyMode("mode").notNull().default("fixed"),
-    fixedAmount: doublePrecision("fixed_amount").notNull().default(100),
-    percent: doublePrecision("percent").notNull().default(10),
-    maxPerTrade: doublePrecision("max_per_trade"),
-    copySells: boolean("copy_sells").notNull().default(true),
-    createdAt: createdAt(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (t) => [uniqueIndex("copy_settings_user_trader_idx").on(t.userId, t.traderId)],
+create table if not exists price_ticks (
+  id integer primary key,
+  token_id integer not null references tokens(id) on delete cascade,
+  price real not null,
+  volume real not null default 0,
+  ts integer not null
+);
+create index if not exists price_ticks_token_ts_idx on price_ticks(token_id, ts);
+create index if not exists price_ticks_ts_idx on price_ticks(ts);
+
+create table if not exists candles (
+  token_id integer not null references tokens(id) on delete cascade,
+  interval text not null check (interval in ('5m', '1h')),
+  bucket_start integer not null,
+  open real not null,
+  high real not null,
+  low real not null,
+  close real not null,
+  volume real not null default 0,
+  primary key (token_id, interval, bucket_start)
+) without rowid;
+
+-- Trades by simulated traders, manual paper trades, and copy trades. Exactly one actor per row.
+create table if not exists trades (
+  id integer primary key,
+  trader_id integer references traders(id) on delete cascade,
+  user_id integer references users(id) on delete cascade,
+  token_id integer not null references tokens(id) on delete cascade,
+  side text not null check (side in ('buy', 'sell')),
+  quantity real not null,
+  price real not null,
+  notional real not null,
+  realized_pnl real,
+  source text not null check (source in ('sim', 'manual', 'copy')),
+  copied_from_trade_id integer references trades(id) on delete set null,
+  copy_settings_id integer references copy_settings(id) on delete set null,
+  created_at integer not null,
+  check ((trader_id is null) <> (user_id is null))
+);
+create index if not exists trades_created_idx on trades(created_at);
+create index if not exists trades_trader_created_idx on trades(trader_id, created_at);
+create index if not exists trades_user_created_idx on trades(user_id, created_at);
+create index if not exists trades_token_created_idx on trades(token_id, created_at);
+create index if not exists trades_copy_settings_idx on trades(copy_settings_id);
+
+create table if not exists copy_settings (
+  id integer primary key,
+  user_id integer not null references users(id) on delete cascade,
+  trader_id integer not null references traders(id) on delete cascade,
+  enabled integer not null default 1,
+  mode text not null default 'fixed' check (mode in ('fixed', 'percent')),
+  fixed_amount real not null default 100,
+  percent real not null default 10,
+  max_per_trade real,
+  copy_sells integer not null default 1,
+  created_at integer not null,
+  updated_at integer not null
+);
+create unique index if not exists copy_settings_user_trader_idx on copy_settings(user_id, trader_id);
+
+-- Open (or closed, quantity 0) positions with average-cost basis. Exactly one owner per row.
+create table if not exists positions (
+  id integer primary key,
+  trader_id integer references traders(id) on delete cascade,
+  user_id integer references users(id) on delete cascade,
+  token_id integer not null references tokens(id) on delete cascade,
+  quantity real not null default 0,
+  avg_cost real not null default 0,
+  realized_pnl real not null default 0,
+  updated_at integer not null,
+  check ((trader_id is null) <> (user_id is null))
+);
+create unique index if not exists positions_trader_token_idx on positions(trader_id, token_id) where trader_id is not null;
+create unique index if not exists positions_user_token_idx on positions(user_id, token_id) where user_id is not null;
+create index if not exists positions_token_idx on positions(token_id);
+
+create table if not exists follows (
+  user_id integer not null references users(id) on delete cascade,
+  trader_id integer not null references traders(id) on delete cascade,
+  created_at integer not null,
+  primary key (user_id, trader_id)
+) without rowid;
+create index if not exists follows_trader_idx on follows(trader_id);
+
+-- Likes from the user or from simulated traders.
+create table if not exists likes (
+  id integer primary key,
+  trade_id integer not null references trades(id) on delete cascade,
+  user_id integer references users(id) on delete cascade,
+  trader_id integer references traders(id) on delete cascade,
+  created_at integer not null,
+  check ((trader_id is null) <> (user_id is null))
+);
+create index if not exists likes_trade_idx on likes(trade_id);
+create unique index if not exists likes_trade_user_idx on likes(trade_id, user_id) where user_id is not null;
+create unique index if not exists likes_trade_trader_idx on likes(trade_id, trader_id) where trader_id is not null;
+
+create table if not exists comments (
+  id integer primary key,
+  trade_id integer not null references trades(id) on delete cascade,
+  user_id integer references users(id) on delete cascade,
+  trader_id integer references traders(id) on delete cascade,
+  body text not null,
+  created_at integer not null,
+  check ((trader_id is null) <> (user_id is null))
+);
+create index if not exists comments_trade_idx on comments(trade_id, created_at);
+
+create table if not exists notifications (
+  id integer primary key,
+  user_id integer not null references users(id) on delete cascade,
+  type text not null check (type in ('trader_trade', 'copy_executed', 'copy_skipped', 'system')),
+  trader_id integer references traders(id) on delete cascade,
+  trade_id integer references trades(id) on delete cascade,
+  title text not null,
+  body text not null default '',
+  read_at integer,
+  created_at integer not null
+);
+create index if not exists notifications_user_created_idx on notifications(user_id, created_at);
+
+-- Periodic equity snapshots used for PnL charts and ranged leaderboards.
+create table if not exists trader_snapshots (
+  trader_id integer not null references traders(id) on delete cascade,
+  ts integer not null,
+  equity real not null,
+  pnl real not null,
+  primary key (trader_id, ts)
+) without rowid;
+
+-- Single-row simulator state so live ticks stay deterministic across restarts.
+create table if not exists sim_state (
+  id integer primary key check (id = 1),
+  seed text not null,
+  step integer not null default 0,
+  updated_at integer not null
 );
 
-/** Open (or closed, quantity 0) positions with average-cost basis. Exactly one owner per row. */
-export const positions = pgTable(
-  "positions",
-  {
-    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
-    traderId: integer("trader_id").references(() => traders.id, { onDelete: "cascade" }),
-    userId: integer("user_id").references(() => users.id, { onDelete: "cascade" }),
-    tokenId: integer("token_id")
-      .notNull()
-      .references(() => tokens.id, { onDelete: "cascade" }),
-    quantity: doublePrecision("quantity").notNull().default(0),
-    avgCost: doublePrecision("avg_cost").notNull().default(0),
-    realizedPnl: doublePrecision("realized_pnl").notNull().default(0),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (t) => [
-    check("positions_one_owner", sql`(${t.traderId} is null) <> (${t.userId} is null)`),
-    uniqueIndex("positions_trader_token_idx").on(t.traderId, t.tokenId).where(sql`${t.traderId} is not null`),
-    uniqueIndex("positions_user_token_idx").on(t.userId, t.tokenId).where(sql`${t.userId} is not null`),
-  ],
+-- Cross-process lease so only one process (web server or npm run sim) drives the market.
+create table if not exists sim_lease (
+  id integer primary key check (id = 1),
+  owner text not null,
+  expires_at integer not null
 );
+`;
 
-export const follows = pgTable(
-  "follows",
-  {
-    userId: integer("user_id")
-      .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
-    traderId: integer("trader_id")
-      .notNull()
-      .references(() => traders.id, { onDelete: "cascade" }),
-    createdAt: createdAt(),
-  },
-  (t) => [primaryKey({ columns: [t.userId, t.traderId] })],
-);
-
-/** Likes from the user or from simulated traders. */
-export const likes = pgTable(
-  "likes",
-  {
-    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
-    tradeId: integer("trade_id")
-      .notNull()
-      .references(() => trades.id, { onDelete: "cascade" }),
-    userId: integer("user_id").references(() => users.id, { onDelete: "cascade" }),
-    traderId: integer("trader_id").references(() => traders.id, { onDelete: "cascade" }),
-    createdAt: createdAt(),
-  },
-  (t) => [
-    check("likes_one_actor", sql`(${t.traderId} is null) <> (${t.userId} is null)`),
-    uniqueIndex("likes_trade_user_idx").on(t.tradeId, t.userId).where(sql`${t.userId} is not null`),
-    uniqueIndex("likes_trade_trader_idx").on(t.tradeId, t.traderId).where(sql`${t.traderId} is not null`),
-  ],
-);
-
-export const comments = pgTable(
-  "comments",
-  {
-    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
-    tradeId: integer("trade_id")
-      .notNull()
-      .references(() => trades.id, { onDelete: "cascade" }),
-    userId: integer("user_id").references(() => users.id, { onDelete: "cascade" }),
-    traderId: integer("trader_id").references(() => traders.id, { onDelete: "cascade" }),
-    body: text("body").notNull(),
-    createdAt: createdAt(),
-  },
-  (t) => [
-    check("comments_one_actor", sql`(${t.traderId} is null) <> (${t.userId} is null)`),
-    index("comments_trade_idx").on(t.tradeId, t.createdAt),
-  ],
-);
-
-export const notifications = pgTable(
+/** Tables in dependency-safe delete order (children first). */
+export const TABLES = [
   "notifications",
-  {
-    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
-    userId: integer("user_id")
-      .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
-    type: notificationType("type").notNull(),
-    traderId: integer("trader_id").references(() => traders.id, { onDelete: "cascade" }),
-    tradeId: integer("trade_id").references(() => trades.id, { onDelete: "cascade" }),
-    title: text("title").notNull(),
-    body: text("body").notNull().default(""),
-    readAt: timestamp("read_at", { withTimezone: true }),
-    createdAt: createdAt(),
-  },
-  (t) => [index("notifications_user_created_idx").on(t.userId, t.createdAt)],
-);
-
-/** Periodic equity snapshots used for PnL charts and ranged leaderboards. */
-export const traderSnapshots = pgTable(
+  "comments",
+  "likes",
+  "follows",
+  "positions",
+  "trades",
+  "copy_settings",
   "trader_snapshots",
-  {
-    traderId: integer("trader_id")
-      .notNull()
-      .references(() => traders.id, { onDelete: "cascade" }),
-    ts: timestamp("ts", { withTimezone: true }).notNull(),
-    equity: doublePrecision("equity").notNull(),
-    pnl: doublePrecision("pnl").notNull(),
-  },
-  (t) => [primaryKey({ columns: [t.traderId, t.ts] })],
-);
-
-/** Single-row simulator state so live ticks stay deterministic across restarts. */
-export const simState = pgTable("sim_state", {
-  id: integer("id").primaryKey().default(1),
-  seed: text("seed").notNull(),
-  step: integer("step").notNull().default(0),
-  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-});
+  "candles",
+  "price_ticks",
+  "sim_lease",
+  "sim_state",
+  "users",
+  "traders",
+  "tokens",
+] as const;

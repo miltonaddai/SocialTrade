@@ -8,17 +8,15 @@
     "apps/*"
   ],
   "engines": {
-    "node": ">=20.12"
+    "node": ">=22.13"
   },
   "scripts": {
     "dev": "npm run dev -w @socialtrade/web",
     "build": "npm run build -w @socialtrade/web",
     "start": "npm run start -w @socialtrade/web",
-    "db:generate": "npm run generate -w @socialtrade/db",
-    "db:migrate": "npm run migrate -w @socialtrade/db",
     "db:seed": "npm run seed -w @socialtrade/db",
     "db:reset": "npm run reset -w @socialtrade/db",
-    "db:setup": "npm run db:migrate && npm run db:seed",
+    "db:setup": "npm run db:seed",
     "sim": "npm run sim -w @socialtrade/db",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "eslint .",

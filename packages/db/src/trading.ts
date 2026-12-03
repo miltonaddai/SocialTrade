@@ -8,44 +8,42 @@ import {
   sizeCopyBuy,
   sizeCopySell,
   TradeError,
+  type CopyMode,
   type CopySettingsInput,
   type PositionState,
   type TradeSide,
 } from "@socialtrade/core";
-import { and, eq } from "drizzle-orm";
-import type { Db } from "./client";
-import { copySettings, follows, notifications, positions, tokens, trades, traders, users } from "./schema";
-
-/** A transaction handle or the root db; both expose the same query API. */
-export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0] | Db;
+import { all, insert, insertMany, one, run, transaction } from "./client";
 
 export type Owner = { traderId: number } | { userId: number };
 
-function ownerWhere(owner: Owner, tokenId: number) {
-  return "traderId" in owner
-    ? and(eq(positions.traderId, owner.traderId), eq(positions.tokenId, tokenId))
-    : and(eq(positions.userId, owner.userId), eq(positions.tokenId, tokenId));
+function ownerCol(owner: Owner): ["trader_id" | "user_id", number] {
+  return "traderId" in owner ? ["trader_id", owner.traderId] : ["user_id", owner.userId];
 }
 
-export async function loadPosition(tx: Tx, owner: Owner, tokenId: number): Promise<PositionState> {
-  const [row] = await tx.select().from(positions).where(ownerWhere(owner, tokenId)).for("update");
+export function loadPosition(owner: Owner, tokenId: number): PositionState {
+  const [col, id] = ownerCol(owner);
+  const row = one<PositionState>(
+    `select quantity, avg_cost as avgCost, realized_pnl as realizedPnl from positions where ${col} = ? and token_id = ?`,
+    id,
+    tokenId,
+  );
   return row ? { quantity: row.quantity, avgCost: row.avgCost, realizedPnl: row.realizedPnl } : emptyPosition();
 }
 
-export async function savePosition(tx: Tx, owner: Owner, tokenId: number, p: PositionState): Promise<void> {
-  const updated = await tx
-    .update(positions)
-    .set({ quantity: p.quantity, avgCost: p.avgCost, realizedPnl: p.realizedPnl, updatedAt: new Date() })
-    .where(ownerWhere(owner, tokenId))
-    .returning({ id: positions.id });
-  if (updated.length === 0) {
-    await tx.insert(positions).values({
-      ...("traderId" in owner ? { traderId: owner.traderId } : { userId: owner.userId }),
-      tokenId,
-      quantity: p.quantity,
-      avgCost: p.avgCost,
-      realizedPnl: p.realizedPnl,
-    });
+export function savePosition(owner: Owner, tokenId: number, p: PositionState, at = Date.now()): void {
+  const [col, id] = ownerCol(owner);
+  const updated = run(
+    `update positions set quantity = ?, avg_cost = ?, realized_pnl = ?, updated_at = ? where ${col} = ? and token_id = ?`,
+    p.quantity,
+    p.avgCost,
+    p.realizedPnl,
+    at,
+    id,
+    tokenId,
+  );
+  if (updated.changes === 0) {
+    insert("positions", { [col]: id, token_id: tokenId, quantity: p.quantity, avg_cost: p.avgCost, realized_pnl: p.realizedPnl, updated_at: at });
   }
 }
 
@@ -60,40 +58,35 @@ export interface ExecutedTrade {
 }
 
 /** Manual paper trade by a user at the token's latest price. */
-export async function placeUserTrade(
-  db: Db,
-  input: { userId: number; tokenId: number; side: TradeSide; notional?: number; quantity?: number },
-): Promise<ExecutedTrade> {
-  return db.transaction(async (tx) => {
-    const [user] = await tx.select().from(users).where(eq(users.id, input.userId)).for("update");
-    const [token] = await tx.select().from(tokens).where(eq(tokens.id, input.tokenId));
+export async function placeUserTrade(input: {
+  userId: number;
+  tokenId: number;
+  side: TradeSide;
+  notional?: number;
+  quantity?: number;
+}): Promise<ExecutedTrade> {
+  return transaction(() => {
+    const user = one<{ id: number; cash: number }>(`select id, cash_balance as cash from users where id = ?`, input.userId);
+    const token = one<{ id: number; price: number }>(`select id, last_price as price from tokens where id = ?`, input.tokenId);
     if (!user || !token) throw new TradeError("invalid_amount", "Unknown user or token");
-    const position = await loadPosition(tx, { userId: user.id }, token.id);
+    const position = loadPosition({ userId: user.id }, token.id);
     const quantity = input.side === "sell" && input.quantity !== undefined ? Math.min(input.quantity, position.quantity) : input.quantity;
-    const r = executePaperTrade({
+    const r = executePaperTrade({ side: input.side, cash: user.cash, position, price: token.price, notional: input.notional, quantity });
+    const now = Date.now();
+    run(`update users set cash_balance = ? where id = ?`, r.cash, user.id);
+    savePosition({ userId: user.id }, token.id, r.position, now);
+    const id = insert("trades", {
+      user_id: user.id,
+      token_id: token.id,
       side: input.side,
-      cash: user.cashBalance,
-      position,
-      price: token.lastPrice,
-      notional: input.notional,
-      quantity,
+      quantity: r.quantity,
+      price: token.price,
+      notional: r.notional,
+      realized_pnl: r.realizedPnl,
+      source: "manual",
+      created_at: now,
     });
-    await tx.update(users).set({ cashBalance: r.cash }).where(eq(users.id, user.id));
-    await savePosition(tx, { userId: user.id }, token.id, r.position);
-    const [row] = await tx
-      .insert(trades)
-      .values({
-        userId: user.id,
-        tokenId: token.id,
-        side: input.side,
-        quantity: r.quantity,
-        price: token.lastPrice,
-        notional: r.notional,
-        realizedPnl: r.realizedPnl,
-        source: "manual",
-      })
-      .returning({ id: trades.id });
-    return { id: row!.id, side: input.side, tokenId: token.id, quantity: r.quantity, price: token.lastPrice, notional: r.notional, realizedPnl: r.realizedPnl };
+    return { id, side: input.side, tokenId: token.id, quantity: r.quantity, price: token.price, notional: r.notional, realizedPnl: r.realizedPnl };
   });
 }
 
@@ -109,59 +102,75 @@ export interface SourceTrade {
   notional: number;
   /** Trader's holding before the trade (for proportional sell mirroring). */
   quantityBefore: number;
+  createdAt: number;
+}
+
+interface CopySettingsRow {
+  id: number;
+  userId: number;
+  enabled: number;
+  mode: CopyMode;
+  fixedAmount: number;
+  percent: number;
+  maxPerTrade: number | null;
+  copySells: number;
 }
 
 /**
  * Fan a trader's trade out to users: notify followers and mirror it into the
  * paper portfolio of anyone with copy trading enabled for that trader.
+ * Call inside a transaction.
  */
-export async function propagateTraderTrade(tx: Tx, src: SourceTrade): Promise<{ copied: number; skipped: number }> {
+export function propagateTraderTrade(src: SourceTrade): { copied: number; skipped: number } {
   const verb = src.side === "buy" ? "bought" : "sold";
-  const settingsRows = await tx
-    .select()
-    .from(copySettings)
-    .where(and(eq(copySettings.traderId, src.traderId), eq(copySettings.enabled, true)));
+  const now = src.createdAt;
+  const settingsRows = all<CopySettingsRow>(
+    `select id, user_id as userId, enabled, mode, fixed_amount as fixedAmount, percent, max_per_trade as maxPerTrade, copy_sells as copySells
+     from copy_settings where trader_id = ? and enabled = 1`,
+    src.traderId,
+  );
   const copiers = new Set(settingsRows.map((s) => s.userId));
 
   // Plain follower notifications (copiers get a copy notification instead).
-  const followerRows = await tx.select({ userId: follows.userId }).from(follows).where(eq(follows.traderId, src.traderId));
-  const plain = followerRows.filter((f) => !copiers.has(f.userId));
-  if (plain.length > 0) {
-    await tx.insert(notifications).values(
-      plain.map((f) => ({
-        userId: f.userId,
-        type: "trader_trade" as const,
-        traderId: src.traderId,
-        tradeId: src.id,
+  const followers = all<{ userId: number }>(`select user_id as userId from follows where trader_id = ?`, src.traderId);
+  insertMany(
+    "notifications",
+    followers
+      .filter((f) => !copiers.has(f.userId))
+      .map((f) => ({
+        user_id: f.userId,
+        type: "trader_trade",
+        trader_id: src.traderId,
+        trade_id: src.id,
         title: `@${src.traderHandle} ${verb} $${src.tokenSymbol}`,
         body: `${formatUsd(src.notional)} at ${formatPrice(src.price)}`,
+        created_at: now,
       })),
-    );
-  }
+  );
 
   let copied = 0;
   let skipped = 0;
   for (const s of settingsRows) {
     const settings: CopySettingsInput = {
-      enabled: s.enabled,
+      enabled: Boolean(s.enabled),
       mode: s.mode,
       fixedAmount: s.fixedAmount,
       percent: s.percent,
       maxPerTrade: s.maxPerTrade,
-      copySells: s.copySells,
+      copySells: Boolean(s.copySells),
     };
-    const [user] = await tx.select().from(users).where(eq(users.id, s.userId)).for("update");
+    const user = one<{ id: number; cash: number }>(`select id, cash_balance as cash from users where id = ?`, s.userId);
     if (!user) continue;
     const owner = { userId: user.id };
-    const position = await loadPosition(tx, owner, src.tokenId);
+    const position = loadPosition(owner, src.tokenId);
 
     let result: ReturnType<typeof executePaperTrade> | null = null;
     let skipReason: string | null = null;
     let silent = false;
     if (src.side === "buy") {
-      const d = sizeCopyBuy({ settings, traderNotional: src.notional, price: src.price, availableCash: user.cashBalance });
+      const d = sizeCopyBuy({ settings, traderNotional: src.notional, price: src.price, availableCash: user.cash });
       if (d.action === "execute") {
-        result = executePaperTrade({ side: "buy", cash: user.cashBalance, position, price: src.price, notional: d.notional });
+        result = executePaperTrade({ side: "buy", cash: user.cash, position, price: src.price, notional: d.notional });
       } else {
         skipReason = describeSkipReason(d.reason);
       }
@@ -173,7 +182,7 @@ export async function propagateTraderTrade(tx: Tx, src: SourceTrade): Promise<{ 
         followerQuantity: position.quantity,
       });
       if (d.action === "execute") {
-        result = executePaperTrade({ side: "sell", cash: user.cashBalance, position, price: src.price, quantity: d.quantity });
+        result = executePaperTrade({ side: "sell", cash: user.cash, position, price: src.price, quantity: d.quantity });
       } else {
         skipReason = describeSkipReason(d.reason);
         silent = d.reason === "no_position";
@@ -181,42 +190,42 @@ export async function propagateTraderTrade(tx: Tx, src: SourceTrade): Promise<{ 
     }
 
     if (result) {
-      await tx.update(users).set({ cashBalance: result.cash }).where(eq(users.id, user.id));
-      await savePosition(tx, owner, src.tokenId, result.position);
-      const [row] = await tx
-        .insert(trades)
-        .values({
-          userId: user.id,
-          tokenId: src.tokenId,
-          side: src.side,
-          quantity: result.quantity,
-          price: src.price,
-          notional: result.notional,
-          realizedPnl: result.realizedPnl,
-          source: "copy",
-          copiedFromTradeId: src.id,
-          copySettingsId: s.id,
-        })
-        .returning({ id: trades.id });
-      await tx.insert(notifications).values({
-        userId: user.id,
+      run(`update users set cash_balance = ? where id = ?`, result.cash, user.id);
+      savePosition(owner, src.tokenId, result.position, now);
+      const tradeId = insert("trades", {
+        user_id: user.id,
+        token_id: src.tokenId,
+        side: src.side,
+        quantity: result.quantity,
+        price: src.price,
+        notional: result.notional,
+        realized_pnl: result.realizedPnl,
+        source: "copy",
+        copied_from_trade_id: src.id,
+        copy_settings_id: s.id,
+        created_at: now,
+      });
+      insert("notifications", {
+        user_id: user.id,
         type: "copy_executed",
-        traderId: src.traderId,
-        tradeId: row!.id,
-        title: `Copied @${src.traderHandle}: ${src.side === "buy" ? "bought" : "sold"} $${src.tokenSymbol}`,
+        trader_id: src.traderId,
+        trade_id: tradeId,
+        title: `Copied @${src.traderHandle}: ${verb} $${src.tokenSymbol}`,
         body: `${formatQty(result.quantity)} ${src.tokenSymbol} for ${formatUsd(result.notional)}${
           result.realizedPnl !== null ? ` (PnL ${formatUsd(result.realizedPnl, { sign: true })})` : ""
         }`,
+        created_at: now,
       });
       copied++;
     } else if (skipReason && !silent) {
-      await tx.insert(notifications).values({
-        userId: user.id,
+      insert("notifications", {
+        user_id: user.id,
         type: "copy_skipped",
-        traderId: src.traderId,
-        tradeId: src.id,
+        trader_id: src.traderId,
+        trade_id: src.id,
         title: `Skipped copying @${src.traderHandle} ${verb} $${src.tokenSymbol}`,
         body: skipReason,
+        created_at: now,
       });
       skipped++;
     }
@@ -224,43 +233,38 @@ export async function propagateTraderTrade(tx: Tx, src: SourceTrade): Promise<{ 
   return { copied, skipped };
 }
 
-/** Persist a simulated trader's trade and propagate it. */
-export async function recordTraderTrade(
-  tx: Tx,
-  t: {
-    traderId: number;
-    traderHandle: string;
-    tokenId: number;
-    tokenSymbol: string;
-    side: TradeSide;
-    quantity: number;
-    price: number;
-    notional: number;
-    realizedPnl: number | null;
-    quantityBefore: number;
-    cashAfter: number;
-    positionAfter: PositionState;
-    createdAt?: Date;
-  },
-): Promise<number> {
-  await tx.update(traders).set({ cashBalance: t.cashAfter }).where(eq(traders.id, t.traderId));
-  await savePosition(tx, { traderId: t.traderId }, t.tokenId, t.positionAfter);
-  const [row] = await tx
-    .insert(trades)
-    .values({
-      traderId: t.traderId,
-      tokenId: t.tokenId,
-      side: t.side,
-      quantity: t.quantity,
-      price: t.price,
-      notional: t.notional,
-      realizedPnl: t.realizedPnl,
-      source: "sim",
-      ...(t.createdAt ? { createdAt: t.createdAt } : {}),
-    })
-    .returning({ id: trades.id });
-  await propagateTraderTrade(tx, {
-    id: row!.id,
+/** Persist a simulated trader's trade and propagate it. Call inside a transaction. */
+export function recordTraderTrade(t: {
+  traderId: number;
+  traderHandle: string;
+  tokenId: number;
+  tokenSymbol: string;
+  side: TradeSide;
+  quantity: number;
+  price: number;
+  notional: number;
+  realizedPnl: number | null;
+  quantityBefore: number;
+  cashAfter: number;
+  positionAfter: PositionState;
+  createdAt?: number;
+}): number {
+  const now = t.createdAt ?? Date.now();
+  run(`update traders set cash_balance = ? where id = ?`, t.cashAfter, t.traderId);
+  savePosition({ traderId: t.traderId }, t.tokenId, t.positionAfter, now);
+  const id = insert("trades", {
+    trader_id: t.traderId,
+    token_id: t.tokenId,
+    side: t.side,
+    quantity: t.quantity,
+    price: t.price,
+    notional: t.notional,
+    realized_pnl: t.realizedPnl,
+    source: "sim",
+    created_at: now,
+  });
+  propagateTraderTrade({
+    id,
     traderId: t.traderId,
     traderHandle: t.traderHandle,
     tokenId: t.tokenId,
@@ -270,7 +274,7 @@ export async function recordTraderTrade(
     price: t.price,
     notional: t.notional,
     quantityBefore: t.quantityBefore,
+    createdAt: now,
   });
-  return row!.id;
+  return id;
 }
-
